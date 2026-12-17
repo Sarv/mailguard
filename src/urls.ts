@@ -7,6 +7,12 @@
  * the scanner did not charge points for — or the reverse — is the same message
  * telling the user two different stories.
  *
+ * The questions here take ANCHORS, already read out of the body, and `links.ts`
+ * phrases each one for an HTML string. That split is what lets the security
+ * level (`security.ts`) read a body once and ask all of them of the same
+ * anchors: parsing is the expensive part, and a long reply chain is megabytes
+ * of HTML that a shield used to read three times over.
+ *
  * Everything here is structural. It reads the URL the way a browser will and
  * reports what it finds; it never asks whether a domain is reputable, which
  * needs the network and belongs in a later stage.
@@ -182,4 +188,65 @@ export function anchorMismatches(anchors: readonly AnchorLike[]): LinkMismatch[]
     }
   }
   return out;
+}
+
+/** One link that leaves the sender's domain, as `summarizeLinkDomains` found it. */
+export interface OffDomainLink {
+  /** Where it goes: the registrable domain, or the bare host for an IP or an unknown suffix. */
+  actual: string;
+  /** The domains its visible text names instead, if any — the pair a trust rule is keyed by. */
+  shown: string[];
+}
+
+/** What the sender's own links do, for a caller that must SAY so. */
+export interface LinkDomainSummary {
+  /** Unquoted http(s) links the sender wrote. Zero means there was nothing to check. */
+  linkCount: number;
+  /** Those that leave the sender's domain, one entry per link, in document order. */
+  offDomain: OffDomainLink[];
+}
+
+/**
+ * Where the sender's own anchors go — `summarizeLinkDomains`, over anchors
+ * already read. Quoted anchors are skipped: they are the mail being answered.
+ */
+export function summarizeAnchorDomains(
+  anchors: readonly (AnchorLike & { quoted: boolean })[],
+  senderDomain: string | null,
+): LinkDomainSummary {
+  const offDomain: OffDomainLink[] = [];
+  let linkCount = 0;
+  for (const anchor of anchors) {
+    if (anchor.quoted) continue;
+    const target = linkTarget(anchor.href);
+    // Non-http(s) hrefs — `mailto:`, `#top`, `cid:` — are not places to be
+    // sent, so they cannot point away from home.
+    if (!target) continue;
+    linkCount += 1;
+    if (target.domain && target.domain === senderDomain) continue;
+    const actual = target.domain ?? target.host;
+    offDomain.push({ actual, shown: shownDomains(anchor, actual) });
+  }
+  return { linkCount, offDomain };
+}
+
+/**
+ * The rule `linkDomainsAllMatch` applies, for a caller that may already hold
+ * the summary. No body: nothing points away, so true. No sender domain: there
+ * is no home to compare against, so false. Otherwise every link that leaves
+ * must be one `isVetted` forgives.
+ *
+ * `summary` is asked for only when both of those have passed, so a caller
+ * that has not read the body yet does not read it for an answer the gates
+ * already gave.
+ */
+export function linksStayHome(
+  html: string | null | undefined,
+  senderDomain: string | null,
+  summary: () => LinkDomainSummary,
+  isVetted?: (link: OffDomainLink) => boolean,
+): boolean {
+  if (!html) return true;
+  if (!senderDomain) return false;
+  return summary().offDomain.every((link) => isVetted?.(link) === true);
 }

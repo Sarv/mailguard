@@ -50,6 +50,7 @@ did not check.
 - [Verifying authentication yourself](#verifying-authentication-yourself)
 - [Reputation: asking somebody else](#reputation-asking-somebody-else)
 - [Brand marks: BIMI, VMC and favicons](#brand-marks-bimi-vmc-and-favicons)
+- [Hostile HTML: parsing in linear time](#hostile-html-parsing-in-linear-time)
 - [API](#api)
 - [Contributing](#contributing)
 - [Licence](#licence)
@@ -70,7 +71,7 @@ or newer; every other entry runs on 20.
 
 ## Entry points
 
-Thirteen, so a browser bundle never has to carry what only a server needs.
+Fourteen, so a browser bundle never has to carry what only a server needs.
 
 | Import | Dependencies | Use it for |
 | --- | --- | --- |
@@ -82,6 +83,7 @@ Thirteen, so a browser bundle never has to carry what only a server needs.
 | `@sarv-in/mailguard/links` | `tldts`, `htmlparser2` | Deceptive-link detection. |
 | `@sarv-in/mailguard/security` | `tldts`, `htmlparser2` | The five-level decision, for the UI that renders it. |
 | `@sarv-in/mailguard/content` | `tldts`, `htmlparser2` | The body-content stage: vocabulary, quote stripping, link structure. |
+| `@sarv-in/mailguard/html` | `htmlparser2` | Reading mail HTML in time linear in its length: the parser this package uses, with its stack bounded, and a normaliser that makes a body safe for any other `htmlparser2` to read — an HTML-to-text converter, a sanitiser. |
 | `@sarv-in/mailguard/quote` | **none** | Where somebody else's email begins: the reply/forward cut on its own, for a scorer or a contact miner. |
 | `@sarv-in/mailguard/scan` | all of the above + `postal-mime` | `scan(rawMessage)` and the bulk stream. The only entry that costs a MIME parser. |
 | `@sarv-in/mailguard/verify` | **none statically** — `mailauth`, an optional peer, is `import`ed on first use | Real SPF/DKIM/DMARC verification against DNS. One of the two entries that can make a network call. |
@@ -1005,6 +1007,52 @@ avatar. Fetching one tells that domain, once, that a client at this address
 looked it up: far less than the per-message tracking pixel that remote images
 are, but not nothing.
 
+## Hostile HTML: parsing in linear time
+
+`htmlparser2` keeps the elements that are open in an array and, for every tag,
+moves or searches as many entries as are open at that point. On ordinary mail
+that is nothing. On a body built to nest deeply, or to repeat end tags that
+close nothing, it is the square of the body's size: a few megabytes take most
+of a minute, and an HTML-to-text converter given the same body then overflows
+its stack. Mail is untrusted input read at ingest, so this package never
+parses a body that way, and `@sarv-in/mailguard/html` lets your own code do
+the same.
+
+- **`BoundedParser`** is `htmlparser2`'s `Parser` with its own stack kept at
+  most 512 elements deep (`maxDepth`). Elements deeper than that are tracked
+  by this class instead, and an end tag that closes nothing is answered
+  without a search. Up to the bound it sends exactly the events `Parser`
+  sends; past it, a start tag no longer closes the element before it on its
+  own, and a self-closing tag opens an element. Every reader in this package
+  uses it.
+- **`normalizeHtmlStructure(html)`** rewrites a body for any other parser:
+  end tags that close nothing are dropped, and elements nested deeper than
+  `maxDepth` lose their tags but keep their content, in order. Where a block
+  element's tag goes (`div`, `p`, `td`, `li`, `blockquote`…), a `<br>` takes
+  its place, once per run, so `<div>Invoice</div><div>Total</div>` never
+  reads `InvoiceTotal`; a `<script>` or `<style>` that deep goes whole, and
+  the text of a `<title>`, `<textarea>` or `<xmp>` is escaped so it stays
+  text. Everything else is left byte for byte as written. A plain `htmlparser2` reads the result in
+  linear time, and for a body nested less than `maxDepth` deep (all ordinary
+  mail) it sends the same events for the result as for the original, so
+  `html-to-text` gives the same text.
+
+```ts
+import { normalizeHtmlStructure } from '@sarv-in/mailguard/html';
+import { htmlToText } from 'html-to-text';
+
+const text = htmlToText(normalizeHtmlStructure(untrustedHtml));
+```
+
+`mailparser` converts an HTML-only message's body to text itself, with
+`html-to-text`, before you see it. To guard that path too, pass
+`skipHtmlToText: true` and convert `normalizeHtmlStructure(parsed.html)`
+yourself.
+
+`htmlparser2` is pinned to exactly 10.1.0: `BoundedParser` relies on the order
+in which that release consults it, and a new release is taken only after its
+tests pass against it.
+
 ## API
 
 ### Verdict — `@sarv-in/mailguard/verdict`
@@ -1113,6 +1161,16 @@ them.
 - `normalizeForMatching(text)`, `containsPhrase(haystack, phrase)`, `collapseWhitespace(text)`
 - `longestShoutRun(text): number`
 - `SPAM_PHRASE_GROUPS`, `VOCABULARY_CAP`
+
+### HTML — `@sarv-in/mailguard/html`
+
+`htmlparser2` and nothing else. See [Hostile HTML](#hostile-html-parsing-in-linear-time).
+
+- `normalizeHtmlStructure(html: string, options?: { maxDepth?: number }): string` — end tags that close nothing dropped, nesting bounded, every other byte kept; linear time
+- `new BoundedParser(handler: Partial<Handler>, options?: { maxDepth?: number })` — a `Parser` (`write`, `end`, `parseComplete`, `reset`) whose own stack never holds more than `maxDepth` elements; HTML with entities decoded. A subclass can override `protected omitted(tag: OmittedTag)` to learn which tags the bounded structure leaves out
+- `MAX_PARSER_DEPTH` — 512, the default `maxDepth` for both
+- `type BoundedParserOptions`, `NormalizeHtmlOptions`, `OmittedTag`
+- Both throw a `RangeError` for a `maxDepth` that is not a whole number of at least 1
 
 ### Quote — `@sarv-in/mailguard/quote`
 

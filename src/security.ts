@@ -28,15 +28,16 @@
  * map the level to their own strings.
  */
 import type { BimiStatus } from './brand/bimi.js';
+import { extractHtml } from './content/html-text.js';
 import { assessSender, registrableDomain, type ProtectedBrand } from './identity.js';
 import {
-  linkDomainsAllMatch,
-  linkMismatches,
-  summarizeLinkDomains,
+  anchorMismatches,
+  linksStayHome,
+  summarizeAnchorDomains,
   type LinkDomainSummary,
   type LinkMismatch,
   type OffDomainLink,
-} from './links.js';
+} from './urls.js';
 import {
   authenticationFailed,
   parseSpamReasons,
@@ -355,11 +356,20 @@ export function assessEmailSecurity(input: SecurityInput): SecurityAssessment {
             },
   );
 
-  // Deceptive links, minus the pairs the user has vetted. A body the caller
-  // has not fetched yet yields no links to read — and, crucially, is not
-  // reported as a body with none.
+  // The body is read ONCE, here, and every link question below is asked of
+  // the same anchors. They used to be asked through `linkMismatches`,
+  // `summarizeLinkDomains` and `linkDomainsAllMatch`, each of which parses the
+  // HTML afresh — three full parses of the newest message in a reply chain,
+  // which is megabytes, every time a shield is drawn. The answers are those
+  // three functions' answers exactly; only the reading is shared.
+  //
+  // A body the caller has not fetched yet yields no links to read — and,
+  // crucially, is not reported as a body with none.
   const bodyLoaded = input.bodyLoaded !== false;
-  const all = bodyLoaded ? linkMismatches(input.html) : [];
+  const anchors = bodyLoaded ? extractHtml(input.html).anchors : [];
+
+  // Deceptive links, minus the pairs the user has vetted.
+  const all = anchorMismatches(anchors);
   const key = (m: LinkMismatch): string => linkRuleKey(senderDomain ?? '', m.shown, m.actual);
   const blockedLinks = all.filter((m) => rules.blocked.has(key(m)));
   const untrustedLinks = all.filter(
@@ -375,7 +385,7 @@ export function assessEmailSecurity(input: SecurityInput): SecurityAssessment {
   // shield rather than a fact about the mail.
   // An unloaded body summarises to nothing, which never reaches a reader: the
   // branch below reports "not downloaded yet" on its own.
-  const linkDomains = summarizeLinkDomains(bodyLoaded ? input.html : null, senderDomain);
+  const linkDomains = summarizeAnchorDomains(anchors, senderDomain);
   const isVetted = (link: OffDomainLink): boolean =>
     link.shown.some((shown) => rules.trusted.has(key({ shown, actual: link.actual })));
   const strayLinks = linkDomains.offDomain.filter((link) => !isVetted(link));
@@ -542,7 +552,7 @@ export function assessEmailSecurity(input: SecurityInput): SecurityAssessment {
     // forgiven — the rule appeared to work and then visibly did not, which
     // reads as the setting being ignored.
     return result(
-      bodyLoaded && linkDomainsAllMatch(input.html, senderDomain, isVetted)
+      bodyLoaded && linksStayHome(input.html, senderDomain, () => linkDomains, isVetted)
         ? 'verified'
         : 'authenticated',
     );

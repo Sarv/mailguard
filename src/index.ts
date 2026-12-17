@@ -10,6 +10,8 @@
  *   `/links`    — the deceptive-link checks.
  *   `/security` — the level decision, for a UI that displays one.
  *   `/content`  — the body-content stage.
+ *   `/html`     — `htmlparser2` with its stack bounded, and a normaliser that
+ *                 makes hostile HTML linear to parse for anyone else.
  *   `/scan`     — the whole pipeline over a raw message; the one entry that
  *                 costs a MIME parser.
  *   `/verify`   — opt-in SPF/DKIM/DMARC verification against DNS; one of the
@@ -130,6 +132,14 @@ export {
   type SpamPhraseGroup,
   type VocabularyHit,
 } from './content/index.js';
+export {
+  BoundedParser,
+  MAX_PARSER_DEPTH,
+  normalizeHtmlStructure,
+  type BoundedParserOptions,
+  type NormalizeHtmlOptions,
+  type OmittedTag,
+} from './html.js';
 export {
   asBytes,
   assessAttachmentSignals,

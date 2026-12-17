@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`@sarv-in/mailguard/html`: read mail HTML in time linear in its length.**
+  A new entry, costing `htmlparser2` alone, for code that parses mail HTML
+  itself or hands it to a library that does.
+  `normalizeHtmlStructure(html, { maxDepth })` returns the body with every
+  end tag that closes nothing dropped and its nesting bounded (512 elements
+  deep by default; deeper elements lose their tags and keep their text, in
+  order, with a `<br>` where a block element such as a `div`, `p` or `td`
+  began or ended, so the words on either side never run together, and a
+  `<script>` or `<style>` dropped whole rather than turned into text), every
+  other byte as written. Any `htmlparser2`, and an HTML-to-text
+  converter built on one, then reads it in linear time, and reads ordinary
+  mail exactly as it read the original. `BoundedParser` is the parser every
+  reader in this package now uses: `htmlparser2`'s `Parser` with its own stack
+  kept within `maxDepth`. `MAX_PARSER_DEPTH` is the default bound. See
+  "Hostile HTML" in the README.
+
+### Changed
+
+- **`htmlparser2` is pinned to exactly 10.1.0**, not `^10.1.0`.
+  `BoundedParser` relies on the order in which that release consults it, so a
+  new release is taken only after its tests pass against it. Newer major
+  versions are ESM-only and cannot be used by the CommonJS build.
+
+### Fixed
+
+- **The security level of a long reply chain is quicker to work out.**
+  `assessEmailSecurity` read the message body up to three times, once each
+  for the deceptive-link check, the summary of where the sender's links go
+  and the "every link stays on the sender's domain" test. The newest message
+  in a long thread is megabytes of HTML, because each reply quotes the whole
+  thread before it. The body is now read once and all three questions are
+  asked of the same links, so the level, the checks and the links reported
+  are unchanged. On a 2.7 MB, 56-reply Gmail-style thread it takes a third of
+  the time it did.
+- **Text in deeply nested HTML costs `extractHtml` one step.** Each piece of
+  text used to cost a step for every element around it, so the time grew with
+  a body's length multiplied by how deeply it was nested: long reply chains,
+  and markup built to be deep, paid that price. Each piece of text now costs
+  one step, whatever the depth. The extract is exactly what it was. (What
+  deep markup cost the HTML parser itself is fixed separately, under
+  Security.)
+
+### Security
+
+- **Malformed links can no longer stall a scan.** In some malformed HTML,
+  `extractHtml` read each link as containing every link after it, so the work
+  grew with the square of the body's size, and a body under a megabyte could
+  hold up `scan()`, the link checks and `assessEmailSecurity` for many seconds
+  on every message that arrived. Links are now read the way a browser reads
+  them: a link that starts while another is still open ends that one, and
+  each link's text is its own words only. Well-formed mail reads exactly as
+  it did. Where links do overlap, each is labelled with its own words and
+  listed in the order it appears, so a link left open is no longer warned
+  about for the words of the links after it.
+- **Deeply nested HTML can no longer stall a scan.** The HTML parser
+  mailguard reads bodies with (`htmlparser2`) spent time on every tag in
+  proportion to how deeply the body was nested at that point, so some
+  malformed HTML cost the square of its size: a few megabytes could hold up
+  `scan()`, `extractHtml` and the link checks for most of a minute on every
+  message that arrived. Newer releases of the parser do the same, and are
+  ESM-only. mailguard now keeps the parser's own record of open elements at
+  most 512 deep and tracks anything deeper itself, so the time grows only
+  with the size of the body. Mail nested less than 512 deep, which is all
+  ordinary mail, reads exactly as before. Deeper than that, a tag no longer
+  closes the element before it on its own (a second `<li>` opens inside the
+  first rather than beside it), which can change which element holds a piece
+  of text, never whether it is read.
+- **`postal-mime` is updated from 3.0.0 to 4.0.11** (allowed range `~4.0.11`).
+  3.0.0 has a published high-severity advisory (GHSA-f2hq-32vh-53cc): a
+  header made of many joinable encoded words took time growing with the
+  square of its length to decode, on every message `scan()` parses. 4.0.8 and
+  later fix it. mailguard's use of the parser is unchanged, and on every raw
+  message in the test suite `scan()` returns the same result with either
+  version.
+
 ## [0.4.3] - 2026-10-02
 
 ### Security

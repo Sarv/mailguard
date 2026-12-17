@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
 
 import { collapseWhitespace, extractHtml } from '../src/content/html-text.js';
+
+import { replyChain } from './reply-chain-fixture.js';
 
 describe('extractHtml', () => {
   it('returns nothing for no HTML at all', () => {
@@ -207,6 +211,217 @@ describe('extractHtml — links', () => {
         '<link href="https://style.example/a.css">',
     );
     expect(extract.links).toEqual([]);
+  });
+});
+
+describe('extractHtml — anchor labels', () => {
+  // A deliberate change in 0.4.4 (it used to read `paypal.com now` for
+  // evil.ru): a browser closes an open `<a>` when the next one begins, so the
+  // reader gets `pay` going to evil.ru, `pal.com` going to paypal.com and
+  // ` now` going nowhere. Fails if an anchor's label runs on into the anchors
+  // after it again, which is what made unclosed anchors quadratic. No phish
+  // gets through by it: with both anchors closed, which any sender can write,
+  // the same words always read this way.
+  it('ends an anchor’s label where the next <a> begins, as a browser does', () => {
+    expect(
+      extractHtml('<a href="https://evil.ru">pay<a href="https://paypal.com">pal.com</a> now</a>')
+        .anchors,
+    ).toEqual([
+      { href: 'https://evil.ru', text: 'pay', quoted: false },
+      { href: 'https://paypal.com', text: 'pal.com', quoted: false },
+    ]);
+  });
+
+  // Regression: each anchor's label starts where IT opened. Started anywhere
+  // earlier, the second link in a message is labelled with the first one's
+  // words and everything between them, and names domains it never showed. An
+  // anchor whose next `<a>` comes before any word of its own shows nothing.
+  it('starts every label at its own anchor', () => {
+    const labels = (html: string): string[] => extractHtml(html).anchors.map((a) => a.text);
+    expect(
+      labels('<a href="https://one.example">one</a> between <a href="https://two.example">two</a>'),
+    ).toEqual(['one', 'two']);
+    expect(
+      labels(
+        '<a href="https://x.example"><a href="https://y.example">a</a>b</a> c ' +
+          '<a href="https://z.example">d</a>',
+      ),
+    ).toEqual(['', 'a', 'd']);
+  });
+
+  // Regression: an entity is its own text node, so `pay&#112;al.com` arrives
+  // in three pieces. A label built from the last piece alone reads `al.com`.
+  it('joins a label the entities split into pieces', () => {
+    expect(extractHtml('<a href="https://evil.ru">pay&#112;al.com</a>').anchors[0]?.text).toBe(
+      'paypal.com',
+    );
+  });
+
+  // Regression: a stylesheet or a script inside an anchor is not a word on it.
+  it('leaves code and styling out of a label', () => {
+    expect(
+      extractHtml(
+        '<a href="https://evil.ru">paypal<style>.x{}</style>.com<script>evil.ru</script></a>',
+      ).anchors[0]?.text,
+    ).toBe('paypal.com');
+  });
+
+  // An anchor nobody closed is closed by the parser — at the end of the
+  // element around it, or of the document — and, with no `<a>` before then,
+  // its label runs to there.
+  it('labels an anchor that is never closed with everything up to where it ends', () => {
+    expect(
+      extractHtml('<div><a href="https://evil.ru">paypal.com</div> after').anchors[0]?.text,
+    ).toBe('paypal.com');
+    expect(extractHtml('<a href="https://evil.ru">paypal.com and more').anchors[0]?.text).toBe(
+      'paypal.com and more',
+    );
+  });
+
+  // Regression: the anchor at the bottom of a long thread sits under every
+  // reply's blockquote. Depth must not lose it, its label or its quoting.
+  it('reads an anchor thousands of elements deep', () => {
+    const depth = 5000;
+    const extract = extractHtml(
+      `${'<blockquote><div>'.repeat(depth)}<a href="https://evil.ru">paypal.com</a>${'</div></blockquote>'.repeat(depth)}`,
+    );
+    expect(extract.anchors).toEqual([
+      { href: 'https://evil.ru', text: 'paypal.com', quoted: true },
+    ]);
+    expect(extract.quotedText).toBe('paypal.com');
+  });
+
+  // Regression: past the parser's depth bound (512 open elements), mailguard
+  // keeps the elements instead of the parser. Quoting, hiding and labels must
+  // read there exactly as they do above it, or a phish nested 600 deep would
+  // keep its link text, or its hidden paragraph, from every rule.
+  it('reads quoting, hiding and labels the same past the parser’s depth bound', () => {
+    const depth = 600;
+    const extract = extractHtml(
+      `${'<div>'.repeat(depth)}<blockquote>quoted <a href="https://evil.ru">paypal.com</a>` +
+        `<span style="display:none">hidden</span></blockquote>mine${'</div>'.repeat(depth)} after`,
+    );
+    expect(extract.anchors).toEqual([
+      { href: 'https://evil.ru', text: 'paypal.com', quoted: true },
+    ]);
+    expect(extract.quotedText).toBe('quoted paypal.com');
+    expect(extract.hiddenText).toBe('hidden');
+    expect(extract.text).toBe('mine after');
+  });
+});
+
+describe('extractHtml — an <a> inside an open <a>', () => {
+  const labelled = (html: string): [string, string][] =>
+    extractHtml(html).anchors.map((anchor) => [anchor.href, anchor.text]);
+
+  // Regression: a broken signature or template leaves an anchor open, and
+  // every link after it used to be read as inside it: the first anchor was
+  // labelled with all of their words and reported last. A browser shows each
+  // link with its own words, in the order they appear.
+  it('labels each anchor nobody closed with its own words, in document order', () => {
+    expect(
+      labelled(
+        '<a href="https://one.example">one <a href="https://two.example">two ' +
+          '<a href="https://three.example">three',
+      ),
+    ).toEqual([
+      ['https://one.example', 'one'],
+      ['https://two.example', 'two'],
+      ['https://three.example', 'three'],
+    ]);
+  });
+
+  // Regression: a browser closes the open anchor at ANY `<a>`, a named jump
+  // target included. Ending labels only at anchors with an href would let a
+  // run of `<a name>` tags nest the text again.
+  it('ends the label at an <a> with no href too', () => {
+    expect(labelled('<a href="https://one.example">one<a name="top">two</a>three')).toEqual([
+      ['https://one.example', 'one'],
+    ]);
+  });
+
+  // Regression: the open anchor is usually not the innermost element. Its
+  // label must end at the next `<a>` whatever was opened in between.
+  it('ends the label of an anchor still open around other elements', () => {
+    expect(
+      labelled(
+        '<a href="https://one.example"><span><b>one<a href="https://two.example">two</a></b>',
+      ),
+    ).toEqual([
+      ['https://one.example', 'one'],
+      ['https://two.example', 'two'],
+    ]);
+  });
+
+  // Regression: only labels change. Which text is quoted history is still
+  // read from the elements around it, so a link inside the history stays
+  // quoted, and the sender's own unclosed link does not become history.
+  it('leaves which words and links are quoted as they were', () => {
+    const extract = extractHtml(
+      '<a href="https://mine.example">mine <blockquote>theirs ' +
+        '<a href="https://theirs.example">quoted</a></blockquote>',
+    );
+    expect(extract.anchors).toEqual([
+      { href: 'https://mine.example', text: 'mine theirs', quoted: false },
+      { href: 'https://theirs.example', text: 'quoted', quoted: true },
+    ]);
+    expect(extract.text).toBe('mine');
+    expect(extract.quotedText).toBe('theirs quoted');
+  });
+
+  // THE regression, a denial of service on every message that arrives: each
+  // anchor nobody closed was read as holding every anchor after it, so a body
+  // of N of them built labels totalling about N²/2 copies of its text (5.8 s
+  // in this function and 17 s in `assessEmailSecurity` for 760 KB), and every
+  // rule that reads a label paid for that again. Counted, not timed: the
+  // label text IS the work, and a count cannot flake on a slow machine.
+  it('builds labels no longer than the body, however many anchors are left open', () => {
+    const body = (n: number): string =>
+      Array.from({ length: n }, (_unused, i) => `<a href="https://example.com/${i}">link `).join(
+        '',
+      );
+    const labelChars = (n: number): number =>
+      extractHtml(body(n)).anchors.reduce((total, anchor) => total + anchor.text.length, 0);
+
+    expect(labelChars(4000)).toBe(4 * 4000);
+    expect(labelChars(8000)).toBe(2 * labelChars(4000));
+    const { anchors } = extractHtml(body(4000));
+    expect(anchors.map((anchor) => anchor.href)).toEqual(
+      Array.from({ length: 4000 }, (_unused, i) => `https://example.com/${i}`),
+    );
+    expect(new Set(anchors.map((anchor) => anchor.text))).toEqual(new Set(['link']));
+  });
+});
+
+describe('extractHtml — a 56-reply thread', () => {
+  const extract = extractHtml(replyChain());
+
+  // THE equivalence lock for the linear rewrite. This digest is what 0.4.3,
+  // which walked every ancestor of every text node, made of this message: the
+  // rewrite was allowed to change how fast the body is read, never what is
+  // read. A different digest means every rule now sees a different body. That
+  // can be right, but only on purpose, and said in the commit.
+  it('reads it exactly as 0.4.3 did', () => {
+    expect(createHash('sha256').update(JSON.stringify(extract)).digest('hex')).toBe(
+      '6d712e1f75cd3a48ed22c6f32b0329f28cbff2365dabea3f66e7efda73d10056',
+    );
+  });
+
+  // The same fact in words a reader can check: every link, each reply's own
+  // words apart from the history it quotes, and the deepest reply still found.
+  it('finds every link and keeps the newest reply apart from the history', () => {
+    expect(extract.anchors).toHaveLength(56 * 17);
+    expect(extract.links).toHaveLength(56 * 17);
+    expect(extract.anchors.filter((anchor) => !anchor.quoted)).toHaveLength(17);
+    expect(extract.anchors[0]).toEqual({
+      href: 'https://login-56-0.phish0.ru/track?u=56&k=0',
+      text: 'https://calendar.acme.com/account',
+      quoted: false,
+    });
+    expect(extract.text).toContain('Message 56:');
+    expect(extract.text).not.toContain('Message 55:');
+    expect(extract.quotedText).toContain('Message 1:');
+    expect(extract.hiddenText).toBe('');
   });
 });
 

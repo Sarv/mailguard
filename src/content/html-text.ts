@@ -21,14 +21,19 @@
  *
  * `htmlparser2` is pinned to v10 deliberately: it is the last line that ships a
  * real CommonJS build, and this package publishes CJS for consumers on Node 18.
+ * It is read through `BoundedParser`, which relies on 10.1.0 exactly (see
+ * `bounded-parser.ts`), so the pin is to that release.
  */
-import { Parser } from 'htmlparser2';
+import { BoundedParser } from './bounded-parser.js';
 
 /** One `<a href>` as the reader meets it: what it says, and where it goes. */
 export interface HtmlAnchor {
   /** The `href` attribute verbatim, not resolved and not normalised. */
   href: string;
-  /** The anchor's visible text, whitespace-collapsed. */
+  /**
+   * The anchor's visible text, whitespace-collapsed: up to its closing tag or
+   * the next `<a>`, whichever comes first, as a browser reads it.
+   */
   text: string;
   /** True when the anchor sits inside quoted history rather than the sender's own words. */
   quoted: boolean;
@@ -66,7 +71,10 @@ export interface HtmlExtract {
    * score down; a human reading the message never encounters a word of it.
    */
   hiddenText: string;
-  /** Every `<a href>` in the document, each flagged with whether it was quoted. */
+  /**
+   * Every `<a href>` in the document, each flagged with whether it was quoted,
+   * in the order their labels end.
+   */
   anchors: HtmlAnchor[];
   /** Every navigable destination, in document order — see {@link HtmlLink}. */
   links: HtmlLink[];
@@ -190,8 +198,16 @@ interface Frame {
   quoted: boolean;
   /** Inside something the reader cannot see. */
   hidden: boolean;
-  /** The anchor this tag opened, if it opened one. */
-  anchor: { href: string; parts: string[] } | null;
+}
+
+/**
+ * The anchor whose label is being read (see `extractHtml`): where it goes,
+ * its element, and its words so far.
+ */
+interface OpenLabel {
+  href: string;
+  frame: Frame;
+  parts: string[];
 }
 
 /** Does this element's own markup say the reader cannot see it? */
@@ -225,6 +241,34 @@ export function collapseWhitespace(text: string): string {
  * `htmlparser2` is tolerant by contract — every byte sequence is a document to
  * it, malformed markup included — so there is no parse failure to handle here
  * and no `catch` pretending there might be.
+ *
+ * LINEAR IN THE DOCUMENT, whatever its depth. A reply chain nests every
+ * earlier message inside the next one's blockquote, so the newest message in a
+ * long thread is both the largest and the deepest document this ever reads.
+ * Each text node therefore costs one push, never a walk of the open elements:
+ * an earlier version visited every ancestor of every text node to find the
+ * anchors around it, which made a 56-deep Gmail thread, or a body written to
+ * be deep, cost the product of its length and its depth. The parser's own
+ * cost of depth is bounded the same way, in `bounded-parser.ts`.
+ *
+ * AN `<a>` ENDS THE ANCHOR BEFORE IT, as it does in a browser. The HTML
+ * standard's tree builder closes an open `<a>` when another `<a>` begins (its
+ * "adoption agency" steps for `a`), so a reader meets two links side by side,
+ * each with its own words; `htmlparser2` nests the second inside the first
+ * instead. Labels follow the browser: an anchor's label is its text up to its
+ * closing tag or the next `<a>`, whichever comes first, and it is reported
+ * there, so an anchor nobody closed is labelled with its own words, not with
+ * every later link's, and reported in document order. That also bounds the
+ * work. Nested, every unclosed anchor took all the text after it, so a body
+ * of thousands of `<a>` tags that are never closed built labels quadratic in
+ * its length, and every rule that reads a label paid for them again. Now no
+ * piece of text joins more than one label. The rule is applied to every `<a>`,
+ * even in the few places a browser does let anchors nest (an `<a>` in a table
+ * cell inside another, or in SVG), because a label that may contain another
+ * anchor's label is what made the work quadratic.
+ *
+ * Which text is quoted or hidden still follows the parser's nesting, as it
+ * does for every other element: an anchor's end affects only its label.
  */
 export function extractHtml(html: string | null | undefined): HtmlExtract {
   const empty: HtmlExtract = { text: '', quotedText: '', hiddenText: '', anchors: [], links: [] };
@@ -237,54 +281,61 @@ export function extractHtml(html: string | null | undefined): HtmlExtract {
   const links: HtmlLink[] = [];
   const stack: Frame[] = [];
   const top = (): Frame | undefined => stack[stack.length - 1];
+  // The one anchor whose label is still being read. An `<a>` ends it before
+  // starting its own (see above), so there is never a second.
+  let label: OpenLabel | null = null;
+  const endLabel = (): void => {
+    if (label === null) return;
+    anchors.push({
+      href: label.href,
+      text: collapseWhitespace(label.parts.join('')),
+      quoted: label.frame.quoted,
+    });
+    label = null;
+  };
 
-  const parser = new Parser(
-    {
-      onopentag(name, attribs) {
-        const parent = top();
-        const frame: Frame = {
-          nonProse: parent?.nonProse === true || NON_PROSE_TAGS.has(name),
-          quoted: parent?.quoted === true || isQuoteContainer(name, attribs),
-          hidden: parent?.hidden === true || isHiddenElement(attribs),
-          anchor: null,
-        };
-        const href = name === 'a' ? attribs['href'] : undefined;
-        if (href !== undefined) frame.anchor = { href, parts: [] };
-        // Collected on OPEN, unlike anchors, which wait for their closing tag
-        // to have gathered their text: `links` is in document order, and a
-        // `<form>` that is never closed still names where it would post.
-        const navigable = NAVIGABLE_ATTRIBUTE.get(name);
-        const target = navigable === undefined ? undefined : attribs[navigable];
-        if (target !== undefined && target !== '') {
-          links.push({ href: target, quoted: frame.quoted, from: name as HtmlLink['from'] });
-        }
-        stack.push(frame);
-        if (BLOCK_TAGS.has(name)) (frame.quoted ? quoted : own).push('\n');
-      },
-      ontext(text) {
-        const frame = top();
-        if (frame?.nonProse === true) return;
-        // Every open anchor collects the text, not just the innermost one, so
-        // that `<a href><span>paypal.com</span></a>` reports the label the
-        // reader sees rather than an empty one.
-        for (const open of stack) if (open.anchor) open.anchor.parts.push(text);
-        if (frame?.hidden === true) hidden.push(text);
-        else (frame?.quoted === true ? quoted : own).push(text);
-      },
-      onclosetag(name) {
-        const frame = stack.pop();
-        if (frame?.anchor) {
-          anchors.push({
-            href: frame.anchor.href,
-            text: collapseWhitespace(frame.anchor.parts.join('')),
-            quoted: frame.quoted,
-          });
-        }
-        if (BLOCK_TAGS.has(name)) (frame?.quoted === true ? quoted : own).push('\n');
-      },
+  const parser = new BoundedParser({
+    onopentag(name, attribs) {
+      const parent = top();
+      const frame: Frame = {
+        nonProse: parent?.nonProse === true || NON_PROSE_TAGS.has(name),
+        quoted: parent?.quoted === true || isQuoteContainer(name, attribs),
+        hidden: parent?.hidden === true || isHiddenElement(attribs),
+      };
+      if (name === 'a') {
+        // Any `<a>`, with an href or without: a browser closes the open one
+        // either way.
+        endLabel();
+        const href = attribs['href'];
+        if (href !== undefined) label = { href, frame, parts: [] };
+      }
+      // Collected on OPEN, unlike anchors, which wait for their label to
+      // end: `links` is in document order, and a `<form>` that is never
+      // closed still names where it would post.
+      const navigable = NAVIGABLE_ATTRIBUTE.get(name);
+      const target = navigable === undefined ? undefined : attribs[navigable];
+      if (target !== undefined && target !== '') {
+        links.push({ href: target, quoted: frame.quoted, from: name as HtmlLink['from'] });
+      }
+      stack.push(frame);
+      if (BLOCK_TAGS.has(name)) (frame.quoted ? quoted : own).push('\n');
     },
-    { decodeEntities: true },
-  );
+    ontext(text) {
+      const frame = top();
+      if (frame?.nonProse === true) return;
+      // The anchor's, not just the innermost element's, so that
+      // `<a href><span>paypal.com</span></a>` reports the label the reader
+      // sees rather than an empty one.
+      label?.parts.push(text);
+      if (frame?.hidden === true) hidden.push(text);
+      else (frame?.quoted === true ? quoted : own).push(text);
+    },
+    onclosetag(name) {
+      const frame = stack.pop();
+      if (label !== null && label.frame === frame) endLabel();
+      if (BLOCK_TAGS.has(name)) (frame?.quoted === true ? quoted : own).push('\n');
+    },
+  });
   parser.write(html);
   parser.end();
 

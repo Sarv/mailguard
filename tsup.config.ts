@@ -45,6 +45,12 @@ export default defineConfig({
     // address parser or the freemail corpus the header rules need — a consumer
     // that has a body to score should not inherit the header stage to do it.
     content: 'src/content/index.ts',
+    // `html` is the parser this package reads bodies with, bounded so that a
+    // hostile body costs time linear in its length, and a normaliser that
+    // makes a body safe for any other `htmlparser2` to read the same way. It
+    // costs `htmlparser2` alone, so a consumer that only needs the guard for
+    // its own HTML-to-text or sanitiser path takes nothing else.
+    html: 'src/html.ts',
     // `scan` is the whole pipeline over a raw RFC 5322 message. It is the one
     // entry that costs a MIME parser, which is precisely why it is its own:
     // the renderer entries above must never inherit it.

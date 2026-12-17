@@ -25,6 +25,7 @@ export default defineConfig({
         'src/content/index.ts',
         'src/attachments/index.ts',
         'src/brand/index.ts',
+        'src/html.ts',
       ],
       // Enforced, not aspirational. A wrong verdict here either files somebody's
       // invoice as spam or lets a phish through with a green shield, and both

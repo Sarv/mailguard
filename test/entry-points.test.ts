@@ -61,6 +61,9 @@ const EXPECTED: Record<string, readonly string[]> = {
   'src/links.ts': ['htmlparser2', 'tldts'],
   'src/security.ts': ['htmlparser2', 'tldts'],
   'src/content/index.ts': ['htmlparser2', 'tldts'],
+  // The bounded parser and the normaliser, and nothing else: a consumer that
+  // only needs its own HTML parsing kept linear takes `htmlparser2` alone.
+  'src/html.ts': ['htmlparser2'],
   // The one entry that costs a MIME parser. Everything above must stay free of
   // it: a renderer showing a shield on an already-scored message has no raw
   // bytes to parse and no business carrying a parser for them.
@@ -169,6 +172,7 @@ describe('entry-point dependency cost', () => {
       './attachments/index.js',
       './content/index.js',
       './headers/index.js',
+      './html.js',
       './identity.js',
       './links.js',
       './brand/index.js',

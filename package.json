@@ -99,6 +99,16 @@
         "default": "./dist/content.cjs"
       }
     },
+    "./html": {
+      "import": {
+        "types": "./dist/html.d.ts",
+        "default": "./dist/html.js"
+      },
+      "require": {
+        "types": "./dist/html.d.cts",
+        "default": "./dist/html.cjs"
+      }
+    },
     "./quote": {
       "import": {
         "types": "./dist/quote.d.ts",
@@ -222,9 +232,9 @@
   },
   "dependencies": {
     "email-addresses": "^5.0.0",
-    "htmlparser2": "^10.1.0",
+    "htmlparser2": "10.1.0",
     "ipaddr.js": "^2.2.0",
-    "postal-mime": "^3.0.0",
+    "postal-mime": "~4.0.11",
     "tldts": "^7.4.10"
   },
   "devDependencies": {
@@ -239,6 +249,7 @@
     "eslint-plugin-import-x": "^4",
     "eslint-plugin-regexp": "^3.3.0",
     "globals": "^17.12.0",
+    "html-to-text": "10.0.1",
     "mailauth": "^5.0.3",
     "prettier": "^3",
     "reflect-metadata": "^0.2.2",

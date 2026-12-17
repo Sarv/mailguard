@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { linkDomainsAllMatch, linkMismatches, summarizeLinkDomains } from '../src/links.js';
 import {
   assessEmailSecurity,
   linkRuleKey,
@@ -13,6 +14,8 @@ import {
   type SecurityLevel,
 } from '../src/security.js';
 import type { AuthStatus, SpamReason } from '../src/verdict.js';
+
+import { replyChain } from './reply-chain-fixture.js';
 
 const auth = (over: Partial<AuthStatus> = {}): AuthStatus => ({
   spf: 'pass',
@@ -770,5 +773,105 @@ describe('assessEmailSecurity — a caller-supplied brand list', () => {
     const lure = { fromName: 'Acme Corp Billing', fromAddress: 'x@evil.example', auth: auth() };
     expect(levelOf(lure)).not.toBe('danger');
     expect(levelOf({ ...lure, brands: [ACME] })).toBe('danger');
+  });
+});
+
+describe('assessEmailSecurity — one reading, the standalone answers', () => {
+  // The shield reads the body once and asks every link question of the same
+  // anchors. It used to call `linkMismatches`, `summarizeLinkDomains` and
+  // `linkDomainsAllMatch`, each parsing the HTML for itself. These pin that
+  // only the reading was shared: the shield still says what those three say.
+
+  // Regression: `linkDomainsAllMatch` settles two cases without looking at a
+  // link — no body is true, no sender domain is false — and the shield now
+  // answers from the summary it already holds instead of calling it. The top
+  // level is defined by that function, so on every combination below, the
+  // empty and unparsable ones included, the two must still agree.
+  it('awards verified exactly when linkDomainsAllMatch would', () => {
+    const bodies = [
+      '',
+      '<p>Just a note.</p>',
+      anchor('Our docs', 'https://example.net/docs'),
+      anchor('The doc', 'https://docs.google.com/d/1'),
+      anchor('A server', 'https://192.0.2.1/x'),
+    ];
+    for (const html of bodies) {
+      for (const fromAddress of ['alice@example.net', 'nonsense', null]) {
+        const result = assessEmailSecurity({ fromName: 'Alice', fromAddress, html, auth: auth() });
+        expect(result.level === 'verified', `${html} from ${String(fromAddress)}`).toBe(
+          linkDomainsAllMatch(html, result.senderDomain),
+        );
+      }
+    }
+  });
+
+  // The thread that froze the first consumer, read once: the deceptive links
+  // and the destinations the shield reports are the ones the standalone
+  // checks find on their own.
+  it('says what the standalone checks say about a 56-reply thread', () => {
+    const sender = { fromName: 'Person 56', fromAddress: 'person56@example.com', auth: auth() };
+
+    const lying = replyChain();
+    const warned = assessEmailSecurity({ ...sender, html: lying });
+    expect(warned.untrustedLinks).toEqual(linkMismatches(lying));
+    expect(warned.level).toBe('caution');
+    expect(warned.checks.find((c) => c.id === 'links')?.detail).toBe(
+      'Text says acme.com, link goes to phish0.ru (+2 more)',
+    );
+
+    const honest = replyChain({ mismatches: false });
+    const summary = summarizeLinkDomains(honest, 'example.com');
+    const passed = assessEmailSecurity({ ...sender, html: honest });
+    expect(passed.untrustedLinks).toEqual(linkMismatches(honest));
+    expect(passed.level === 'verified').toBe(linkDomainsAllMatch(honest, 'example.com'));
+    expect(passed.level).toBe('authenticated');
+    expect(summary.offDomain).toHaveLength(15);
+    expect(passed.checks.find((c) => c.id === 'links')?.detail).toBe(
+      'Link domains match what they show; 15 links leave example.com (acme.com, storage.app, +13 more)',
+    );
+  });
+});
+
+describe('assessEmailSecurity — links nobody closed', () => {
+  const sender = { ...SENDER, auth: auth() };
+
+  // Regression: an unclosed link was labelled with every later link's words,
+  // so a message with one broken link was warned about for what the NEXT
+  // link said. Here the home-page link "showed" example.org on the way to
+  // example.net, which the reader never saw it do.
+  it('does not warn about an unclosed link for the next link’s words', () => {
+    const html =
+      '<p><a href="https://example.net/">Home <a href="https://shop.example.org/">shop.example.org</a></p>';
+    const result = assessEmailSecurity({ ...sender, html });
+    expect(result.untrustedLinks).toEqual([]);
+    expect(result.level).toBe('authenticated');
+  });
+
+  // Regression: each unclosed link is still read for what it shows, so a
+  // deceptive one is caught on its own words, not lost or blamed on others.
+  it('still warns about a deceptive link nobody closed', () => {
+    const html =
+      '<a href="https://evil.ru/a">paypal.com <a href="https://evil.ru/b">Sign in ' +
+      '<a href="https://evil.ru/c">Help';
+    const result = assessEmailSecurity({ ...sender, html });
+    expect(result.untrustedLinks).toEqual([{ shown: 'paypal.com', actual: 'evil.ru' }]);
+    expect(result.level).toBe('caution');
+  });
+
+  // The shape behind the denial of service, at the shield: one link per
+  // anchor, each with its own words, and the level those words earn. Fails if
+  // ending labels early loses or merges links. (The guard against the
+  // slowness itself is the label count in html-text.test.ts.)
+  it('reads thousands of unclosed links as that many plain links', () => {
+    const html = Array.from(
+      { length: 2000 },
+      (_unused, i) => `<a href="https://example.com/${i}">link `,
+    ).join('');
+    const result = assessEmailSecurity({ ...sender, html });
+    expect(result.untrustedLinks).toEqual([]);
+    expect(result.level).toBe('authenticated');
+    expect(result.checks.find((c) => c.id === 'links')?.detail).toBe(
+      'Link domains match what they show; 2000 links leave example.net (example.com)',
+    );
   });
 });

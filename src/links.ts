@@ -18,14 +18,17 @@ import { extractHtml } from './content/html-text.js';
 import { assessSender, type PhishingReason, type ProtectedBrand } from './identity.js';
 import {
   anchorMismatches,
+  linksStayHome,
   linkTarget,
-  shownDomains,
+  summarizeAnchorDomains,
   urlsInText,
   LINK_WRAPPER_DOMAINS,
+  type LinkDomainSummary,
   type LinkMismatch,
+  type OffDomainLink,
 } from './urls.js';
 
-export type { LinkMismatch };
+export type { LinkDomainSummary, LinkMismatch, OffDomainLink };
 export { LINK_WRAPPER_DOMAINS };
 
 export type PhishingLevel = 'none' | 'caution' | 'danger';
@@ -60,22 +63,6 @@ export function assessLinks(html: string | null | undefined): PhishingReason[] {
   }));
 }
 
-/** One link that leaves the sender's domain, as {@link summarizeLinkDomains} found it. */
-export interface OffDomainLink {
-  /** Where it goes: the registrable domain, or the bare host for an IP or an unknown suffix. */
-  actual: string;
-  /** The domains its visible text names instead, if any — the pair a trust rule is keyed by. */
-  shown: string[];
-}
-
-/** What the sender's own links do, for a caller that must SAY so. */
-export interface LinkDomainSummary {
-  /** Unquoted http(s) links the sender wrote. Zero means there was nothing to check. */
-  linkCount: number;
-  /** Those that leave the sender's domain, one entry per link, in document order. */
-  offDomain: OffDomainLink[];
-}
-
 /**
  * Where the sender's own links actually go.
  *
@@ -99,20 +86,7 @@ export function summarizeLinkDomains(
   html: string | null | undefined,
   senderDomain: string | null,
 ): LinkDomainSummary {
-  const offDomain: OffDomainLink[] = [];
-  let linkCount = 0;
-  for (const anchor of extractHtml(html).anchors) {
-    if (anchor.quoted) continue;
-    const target = linkTarget(anchor.href);
-    // Non-http(s) hrefs — `mailto:`, `#top`, `cid:` — are not places to be
-    // sent, so they cannot point away from home.
-    if (!target) continue;
-    linkCount += 1;
-    if (target.domain && target.domain === senderDomain) continue;
-    const actual = target.domain ?? target.host;
-    offDomain.push({ actual, shown: shownDomains(anchor, actual) });
-  }
-  return { linkCount, offDomain };
+  return summarizeAnchorDomains(extractHtml(html).anchors, senderDomain);
 }
 
 /**
@@ -146,10 +120,11 @@ export function linkDomainsAllMatch(
   senderDomain: string | null,
   isVetted?: (link: OffDomainLink) => boolean,
 ): boolean {
-  if (!html) return true;
-  if (!senderDomain) return false;
-  return summarizeLinkDomains(html, senderDomain).offDomain.every(
-    (link) => isVetted?.(link) === true,
+  return linksStayHome(
+    html,
+    senderDomain,
+    () => summarizeLinkDomains(html, senderDomain),
+    isVetted,
   );
 }
 

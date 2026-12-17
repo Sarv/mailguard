@@ -223,6 +223,35 @@ describe('assessContentSignals', () => {
   });
 });
 
+describe('assessContentSignals — links nobody closed', () => {
+  const mismatches = (html: string): (string | undefined)[] =>
+    assessContentSignals({ html })
+      .reasons.filter((r) => r.id === 'link-display-mismatch')
+      .map((r) => r.detail);
+
+  // Regression: an unclosed link was labelled with every later link's words,
+  // and charged 2 points for "appearing to go to" a domain only the next link
+  // showed. Each link is now read for its own words, as a browser shows them.
+  it('does not charge an unclosed link for the next link’s words', () => {
+    expect(
+      mismatches(
+        '<a href="https://example.net/">Home <a href="https://shop.example.org/">shop.example.org</a>',
+      ),
+    ).toEqual([]);
+  });
+
+  // Regression: the scan at ingest still charges a deceptive link nobody
+  // closed, once, for what it shows.
+  it('still charges a deceptive link nobody closed', () => {
+    expect(
+      mismatches(
+        '<a href="https://evil.ru/a">paypal.com <a href="https://evil.ru/b">Sign in ' +
+          '<a href="https://evil.ru/c">Help',
+      ),
+    ).toEqual(['A link that appears to go to PayPal (paypal.com) actually points to evil.ru']);
+  });
+});
+
 describe('assessContentSignals — a caller-supplied brand list', () => {
   const ACME = { id: 'acme', name: 'Acme Corp', phrases: ['acme corp'], domains: ['acme.example'] };
   // The 3-point tier is for a link whose text names a PROTECTED brand's
