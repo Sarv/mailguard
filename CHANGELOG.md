@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-25
+
 ### Security
 
 - **A crafted icon can no longer stall favicon discovery.** `sniffImageType`
