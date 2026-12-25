@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A crafted icon can no longer stall favicon discovery.** `sniffImageType`
+  tested for an SVG with a pattern that backtracked exponentially on a run of
+  empty comments (`<!---->`) not followed by `<svg`. Its input is the first
+  512 bytes of every icon `discoverFavicon` downloads, bytes the sender's web
+  server chooses, so a 211-byte `/favicon.ico` blocked the event loop for
+  seconds and 505 bytes for more than 45 seconds. The pattern now accepts at
+  most one comment group, which matches exactly the same inputs in linear
+  time. Every release from 0.1.0 to 0.4.4 is affected. Reported by
+  F1Security Team HLML.
+
 ## [0.4.4] - 2026-12-17
 
 ### Added

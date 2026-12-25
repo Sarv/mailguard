@@ -129,7 +129,10 @@ function startsWith(bytes: Uint8Array, text: string, offset = 0): boolean {
   return [...text].every((character, index) => bytes[offset + index] === character.charCodeAt(0));
 }
 
-const SVG_PROLOGUE = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i;
+// One comment group, not `*`: its lazy body already runs past an inner `-->`,
+// so repeating it matched nothing new and made a row of comments backtrack
+// exponentially on bytes the sender's server chooses.
+const SVG_PROLOGUE = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?<svg[\s>]/i;
 
 const IMAGE_MAGIC: { type: string; matches: (bytes: Uint8Array) => boolean }[] = [
   { type: 'image/png', matches: (bytes) => startsWith(bytes, '\x89PNG') },

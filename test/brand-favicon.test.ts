@@ -145,6 +145,24 @@ describe('sniffImageType', () => {
       'image/webp',
     );
   });
+
+  it('reads SVG behind leading comments', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    expect(sniffImageType(utf8(`<!-- a --> <!-- b -->\n${svg}`))).toBe('image/svg+xml');
+    expect(sniffImageType(utf8(`<?xml version="1.0"?><!--a--><!--b-->${svg}`))).toBe(
+      'image/svg+xml',
+    );
+    expect(sniffImageType(utf8('<!-- a --><html>'))).toBeNull();
+  });
+
+  // Regression: the icon bytes come from the sender's server. A run of empty
+  // comments with no <svg> after it made the prologue test backtrack
+  // exponentially (30 comments took seconds, 72 never finished).
+  it('stays fast on a 512-byte run of empty comments', () => {
+    const started = performance.now();
+    expect(sniffImageType(utf8(`${'<!---->'.repeat(73)}x`))).toBeNull();
+    expect(performance.now() - started).toBeLessThan(100);
+  });
 });
 
 describe('discoverFavicon', () => {
